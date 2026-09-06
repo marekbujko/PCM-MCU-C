@@ -162,14 +162,14 @@ def organize_sample(files_in_folder):
 
 def organize_folders(dirs):
     global errors
-    slots = [None] * 128
+    slots = [None] * 129
     unnumbered = []
 
     for d in dirs:
         match = re.match(r'^(\d+)', d.name)
         if match:
             idx = int(match.group(1))
-            if idx < 128:
+            if idx <= 128:
                 slots[idx] = d
         else:
             unnumbered.append(d)
@@ -178,7 +178,7 @@ def organize_folders(dirs):
 
 
     un_idx = 0
-    for i in range(128):
+    for i in range(129):
         if slots[i] is None and un_idx < len(unnumbered):
             slots[i] = unnumbered[un_idx]
             un_idx += 1
@@ -187,7 +187,7 @@ def organize_folders(dirs):
             colors.cprint(f"[ERR] File {f.name} ignored no free slot available in 128-slot bank","red")
             errors += 1
 
-    return [d for d in slots if d is not None]
+    return slots
 
 def parse_to_h_file(sample_rate,bit_depth, input_dir, output_file):
     global errors
@@ -206,9 +206,8 @@ def parse_to_h_file(sample_rate,bit_depth, input_dir, output_file):
 
         file.write("struct SampleData {\n")
         file.write("    const char* name;\n")
-        file.write(f"    const int{bit_depth}_t *data;\n")
+        file.write(f"   const int{bit_depth}_t *data;\n")
         file.write("    uint32_t length;\n")
-        file.write("    uint32_t sample_rate;\n")
         file.write("    uint32_t loop_start;\n")
         file.write("    uint32_t loop_end;\n\n")
         file.write("};\n\n")
@@ -219,7 +218,7 @@ def parse_to_h_file(sample_rate,bit_depth, input_dir, output_file):
             folder_array_name = file_utils.sanitize_filename(current_dir)
             raw_files = [f for f in current_dir.glob("*.pcm") if f.is_file()]
             slots = organize_sample(raw_files)
-            occupied_entries = {}
+            bank_slots = ["{}"] * 128
             colors.cprint(f"\n[INFO] Processing Folder : {current_dir.relative_to(input_dir)}", "blue")
             for i, file_path in enumerate(slots):
                 if file_path is None : continue
@@ -229,7 +228,7 @@ def parse_to_h_file(sample_rate,bit_depth, input_dir, output_file):
                 display_name = file_utils.sanitize_filename(file_path).lstrip('_')
                 display_name = re.sub(r'_+', '_', display_name)
                 magic, size, sr, bd, loopA, loopB = read_header(file_path)
-                occupied_entries[i] = f'{{ "{display_name}", {var_name}, {var_name}_len, {sr}, {loopA}, {loopB} }}'
+                bank_slots[i] = f'{{ "{display_name}", {var_name}, {var_name}_len, {loopA}, {loopB} }}'
                 
                 raw_data = file_path.read_bytes()
                 sample_data = np.frombuffer(raw_data[24:], dtype=dtype_map[bit_depth])
@@ -244,8 +243,8 @@ def parse_to_h_file(sample_rate,bit_depth, input_dir, output_file):
                 file.write("};\n\n")
             file.write(f"const struct SampleData {folder_array_name}[128] = {{\n")
 
-            for index, sample in occupied_entries.items():
-                file.write(f"    [{index}] = {sample},\n")
+            for slot in bank_slots:
+                file.write(f"    {slot},\n")
             file.write("};\n\n")
     if errors == 0:
         colors.cprint(f"\n[OK] Finished with no errors.","green")
@@ -279,16 +278,19 @@ def parse_to_spack(sample_rate, bit_depth, ALIGNMENT, input_dir, output_file):
         string_entries = []
 
         # ---------------- WRITE METADATA TABLES ----------------
-        for current_dir in target_dirs:
-            colors.cprint(f"\n[INFO] Processing Folder : {current_dir.relative_to(input_dir)}", "blue")
-            folder_offsets.append(file.tell())
+        for bank_index, current_dir in enumerate(target_dirs):
 
+            if current_dir is None:
+               folder_offsets.append(0)
+               continue
+            else: colors.cprint(f"[INFO] Processing Bank : {bank_index}", "blue")
+            folder_offsets.append(file.tell())
+               
             raw_files = [f for f in current_dir.glob("*.pcm")]
             slots = organize_sample(raw_files)
-
             for i in range(128):
                 file_path = slots[i]
-                if (file_path) : colors.cprint(f"[INFO] Processing File : {Path(file_path).name}", "blue")
+                if (file_path) : colors.cprint(f"   [INFO] Processing Instrument : {Path(file_path).name}", "blue")
 
                 if file_path is None:
                     file.write(b"\x00" * 20)
@@ -428,128 +430,314 @@ def write_wav(path, data, rate, loop_s, loop_e, pitch):
     f.write(b"data" + struct.pack("<I", len(data)) + data)
 
 
-def sf2_to_wav(sf2 : Path, out_dir : Path, do_resample : bool, base_note : int):
-  c = parse_sf2(sf2)
-  if not all(k in c for k in (b"smpl", b"phdr", b"shdr")):
-    raise ValueError("Missing essential chunks")
+def sf2_to_wav(sf2: Path, out_dir: Path, do_resample: bool, base_note: int):
+    c = parse_sf2(sf2)
 
-  samples = []
-  for i in range(len(c[b"shdr"]) // 46 - 1):
-    e = c[b"shdr"][i * 46 : (i + 1) * 46]
-    n, st, ed, lst, led, rate, pit, _, _, typ = struct.unpack("<20s5IBbHH", e)
-    samples.append({
-        "name": n.decode("ascii", errors="ignore").rstrip("\x00") or f"s_{i}",
-        "st": st,
-        "ed": ed,
-        "lst": lst,
-        "led": led,
-        "rate": rate,
-        "pit": pit,
-        "typ": typ,
-    })
+    if not all(k in c for k in (b"smpl", b"phdr", b"shdr")):
+        raise ValueError("Missing essential chunks")
 
-  insts = []
-  for i in range(len(c[b"inst"]) // 22 - 1):
-    n, bdx = struct.unpack("<20sH", c[b"inst"][i * 22 : (i + 1) * 22])
-    insts.append({
-        "name": n.decode("ascii", errors="ignore").rstrip("\x00") or f"i_{i}",
-        "bdx": bdx,
-    })
-  insts.append({"name": "EOP", "bdx": len(c[b"ibag"]) // 4 if b"ibag" in c else 0})
+    samples = []
 
-  base_out_dir = Path(out_dir)
-  phdr, count = c[b"phdr"], 0
+    for i in range(len(c[b"shdr"]) // 46 - 1):
+        e = c[b"shdr"][i * 46 : (i + 1) * 46]
 
-  for p in range(len(phdr) // 38 - 1):
-    p_bytes = phdr[p * 38 : (p + 1) * 38]
-    nxt_bytes = phdr[(p + 1) * 38 : (p + 2) * 38]
-    name, pnum, bank, bdx = struct.unpack("<20sHHH", p_bytes[:26])
-    next_bdx = struct.unpack("<20sHHH", nxt_bytes[:26])[3]
-    pname = name.decode("ascii", errors="ignore").rstrip("\x00") or f"p_{p}"
-
-    tdir = base_out_dir / f"{bank}_bank"
-    tdir.mkdir(parents=True, exist_ok=True)
-
-    is_perc = bank == 128
-    active_inst = None
-
-    for bi in range(bdx, next_bdx):
-      for op, amt in get_gens(c.get(b"pbag"), c.get(b"pgen"), bi):
-        if op == 41:
-          active_inst = amt
-      if active_inst is None or not (0 <= active_inst < len(insts) - 1):
-        continue
-
-      ins = insts[active_inst]
-      zones = []
-
-      # Collect all valid zones for this instrument configuration
-      for ib in range(ins["bdx"], insts[active_inst + 1]["bdx"]):
-        s_idx, root, lo, hi = None, 60, 0, 127
-        for op, amt in get_gens(c.get(b"ibag"), c.get(b"igen"), ib):
-          if op == 53:
-            s_idx = amt
-          elif op == 58 and amt >= 0:
-            root = amt
-          elif op == 43:
-            lo, hi = amt & 0xFF, (amt >> 8) & 0xFF
-
-        if (
-            s_idx is not None
-            and 0 <= s_idx < len(samples)
-            and not (samples[s_idx]["typ"] & 0x8000)
-        ):
-          smpl = samples[s_idx]
-          if root == 60 and smpl["pit"] > 0:
-            root = smpl["pit"]
-          zones.append({"s_idx": s_idx, "root": root, "lo": lo, "hi": hi})
-
-      if not zones:
-        continue
-
-      # For melodic instruments, pick the single zone closest to MIDI base_note
-      if not is_perc:
-        valid_zones = [z for z in zones if z["lo"] <= base_note <= z["hi"]]
-        if not valid_zones:
-          # Fallback: pick the zone whose root/center is closest to base_note if none explicitly bracket it
-          valid_zones = zones
-        best_zone = min(valid_zones, key=lambda z: abs(z["root"] - base_note))
-        target_zones = [best_zone]
-      else:
-        target_zones = zones  # Percussion maps all individual drum pads
-
-      for z in target_zones:
-        s_idx = z["s_idx"]
-        root = z["root"]
-        smpl = samples[s_idx]
-
-        audio = c[b"smpl"][smpl["st"] * 2 : smpl["ed"] * 2]
-        ls = smpl["lst"] - smpl["st"] if smpl["led"] > smpl["lst"] else 0
-        le = smpl["led"] - smpl["st"] if smpl["led"] > smpl["lst"] else 0
-        if ls < 0 or le > len(audio) // 2:
-          ls = le = 0
-
-        # Conditional Resampling
-        if not is_perc and root != base_note and do_resample:
-          ratio = 2.0 ** ((base_note - root) / 12.0)
-          audio = resample(audio, ratio)
-          ls, le = (
-              (int(ls / ratio), int(le / ratio))
-              if ls > 0 and le > ls
-              else (0, 0)
-          )
-          pitch = base_note
-        else:
-          pitch = root
-
-        fname = f"{pnum:03d}_{sanitize(smpl['name'])}.wav"
-        write_wav(
-            tdir / fname,
-            audio,
-            smpl["rate"],
-            ls,
-            le,
-            pitch,
+        n, st, ed, lst, led, rate, pit, _, _, typ = struct.unpack(
+            "<20s5IBbHH", e
         )
-        colors.cprint(f"[INFO] File at [Bank {bank}] Extracted : {fname}","blue")
-        count += 1
+
+        samples.append({
+            "name": n.decode("ascii", errors="ignore").rstrip("\x00") or f"s_{i}",
+            "st": st,
+            "ed": ed,
+            "lst": lst,
+            "led": led,
+            "rate": rate,
+            "pit": pit,
+            "typ": typ,
+        })
+
+    insts = []
+
+    for i in range(len(c[b"inst"]) // 22 - 1):
+        n, bdx = struct.unpack(
+            "<20sH",
+            c[b"inst"][i * 22 : (i + 1) * 22]
+        )
+
+        insts.append({
+            "name": n.decode("ascii", errors="ignore").rstrip("\x00") or f"i_{i}",
+            "bdx": bdx,
+        })
+
+    insts.append({
+        "name": "EOP",
+        "bdx": len(c[b"ibag"]) // 4 if b"ibag" in c else 0,
+    })
+
+    base_out_dir = Path(out_dir)
+    phdr = c[b"phdr"]
+    count = 0
+
+    for p in range(len(phdr) // 38 - 1):
+        p_bytes = phdr[p * 38 : (p + 1) * 38]
+        nxt_bytes = phdr[(p + 1) * 38 : (p + 2) * 38]
+
+        name, pnum, bank, bdx = struct.unpack(
+            "<20sHHH",
+            p_bytes[:26]
+        )
+
+        next_bdx = struct.unpack(
+            "<20sHHH",
+            nxt_bytes[:26]
+        )[3]
+
+        pname = (
+            name.decode("ascii", errors="ignore").rstrip("\x00")
+            or f"p_{p}"
+        )
+
+        tdir = base_out_dir / f"{bank}_bank"
+        tdir.mkdir(parents=True, exist_ok=True)
+
+        # Detect percussion/drum presets.
+        is_perc = (
+            bank == 128
+            or any(
+                k in pname.lower()
+                for k in ("drum", "kit", "perc", "set")
+            )
+        )
+
+        zones = []
+        seen_zones = set()
+
+        for bi in range(bdx, next_bdx):
+            p_s_idx = None
+            p_root = None
+            p_lo = 0
+            p_hi = 127
+            active_inst = None
+
+            for op, amt in get_gens(
+                c.get(b"pbag"),
+                c.get(b"pgen"),
+                bi
+            ):
+                if op == 41:
+                    active_inst = amt
+
+                elif op == 53:
+                    p_s_idx = amt
+
+                elif op == 58 and amt >= 0:
+                    p_root = amt
+
+                elif op == 43:
+                    p_lo = amt & 0xFF
+                    p_hi = (amt >> 8) & 0xFF
+
+            if active_inst is None:
+                continue
+
+            if not (0 <= active_inst < len(insts) - 1):
+                continue
+
+            ins = insts[active_inst]
+
+            for ib in range(
+                ins["bdx"],
+                insts[active_inst + 1]["bdx"]
+            ):
+                s_idx = p_s_idx
+                root = p_root
+                lo = p_lo
+                hi = p_hi
+
+                for op, amt in get_gens(
+                    c.get(b"ibag"),
+                    c.get(b"igen"),
+                    ib
+                ):
+                    if op == 53:
+                        s_idx = amt
+
+                    elif op == 58 and amt >= 0:
+                        root = amt
+
+                    elif op == 43:
+                        lo = amt & 0xFF
+                        hi = (amt >> 8) & 0xFF
+
+                if (
+                    s_idx is not None
+                    and 0 <= s_idx < len(samples)
+                    and not (samples[s_idx]["typ"] & 0x8000)
+                ):
+                    smpl = samples[s_idx]
+
+                    if root is None:
+                        root = (
+                            smpl["pit"]
+                            if smpl["pit"] > 0
+                            else 60
+                        )
+
+                    elif root == 60 and smpl["pit"] > 0:
+                        root = smpl["pit"]
+
+                    # For percussion, a single-note zone whose
+                    # root is still 60 uses the MIDI note as root.
+                    if is_perc and lo == hi and root == 60:
+                        root = lo
+
+                    zone_key = (
+                        s_idx,
+                        lo,
+                        hi,
+                        root,
+                    )
+
+                    if zone_key not in seen_zones:
+                        seen_zones.add(zone_key)
+
+                        zones.append({
+                            "s_idx": s_idx,
+                            "root": root,
+                            "lo": lo,
+                            "hi": hi,
+                        })
+
+        if not zones:
+            continue
+
+        # Normal instruments only need the zone that covers
+        # the requested base note.
+        if not is_perc:
+            valid_zones = [
+                z for z in zones
+                if z["lo"] <= base_note <= z["hi"]
+            ]
+
+            if not valid_zones:
+                valid_zones = zones
+
+            best_zone = min(
+                valid_zones,
+                key=lambda z: abs(z["root"] - base_note)
+            )
+
+            target_zones = [best_zone]
+
+        else:
+            # Drums keep every zone because each zone can represent
+            # a different MIDI drum note.
+            target_zones = zones
+
+        written_files = set()
+
+        for z in target_zones:
+            s_idx = z["s_idx"]
+            root = z["root"]
+            smpl = samples[s_idx]
+
+            audio = c[b"smpl"][
+                smpl["st"] * 2 :
+                smpl["ed"] * 2
+            ]
+
+            if not audio or all(b == 0 for b in audio):
+                continue
+
+            ls = (
+                smpl["lst"] - smpl["st"]
+                if smpl["led"] > smpl["lst"]
+                else 0
+            )
+
+            le = (
+                smpl["led"] - smpl["st"]
+                if smpl["led"] > smpl["lst"]
+                else 0
+            )
+
+            if ls < 0 or le > len(audio) // 2:
+                ls = 0
+                le = 0
+
+            if not is_perc and root != base_note and do_resample:
+                ratio = 2.0 ** (
+                    (base_note - root) / 12.0
+                )
+
+                audio = resample(audio, ratio)
+
+                if ls > 0 and le > ls:
+                    ls = int(ls / ratio)
+                    le = int(le / ratio)
+                else:
+                    ls = 0
+                    le = 0
+
+                pitch = base_note
+
+            else:
+                pitch = root
+
+            sample_name = sanitize(smpl["name"])
+
+            # ---------------------------------------------------------
+            # Filename prefix
+            #
+            # Normal:
+            #     001_Piano.wav
+            #
+            # Drum with normal program:
+            #     128_036_Kick.wav
+            #
+            # Drum with program 0 / undefined:
+            #     036_Kick.wav
+            #
+            # This prevents the "000_036_" double prefix and lets
+            # the drum note take over when pnum is zero.
+            # ---------------------------------------------------------
+            if is_perc:
+                if pnum:
+                    fname = (
+                        f"{pnum:03d}_"
+                        f"{z['lo']:03d}_"
+                        f"{sample_name}.wav"
+                    )
+                else:
+                    fname = (
+                        f"{z['lo']:03d}_"
+                        f"{sample_name}.wav"
+                    )
+            else:
+                fname = (
+                    f"{pnum:03d}_"
+                    f"{sample_name}.wav"
+                )
+
+            if fname in written_files:
+                continue
+
+            written_files.add(fname)
+
+            write_wav(
+                tdir / fname,
+                audio,
+                smpl["rate"],
+                ls,
+                le,
+                pitch,
+            )
+
+            print(
+                f"[INFO] File at [Bank {bank}] "
+                f"Extracted : {fname}"
+            )
+
+            count += 1
+
+
