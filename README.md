@@ -6,9 +6,6 @@ Python utility to convert multiple audio files onto .pcm, .spack and .h files fo
 [ffmpeg-python](https://pypi.org/project/ffmpeg-python/)
 [numpy](https://pypi.org/project/numpy/)
 
-## TODO:
-add file size preview
-
 ## Usage
 create a folder and extract the zip in it.
 run main.py
