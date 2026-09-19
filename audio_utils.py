@@ -6,6 +6,51 @@ import numpy as np
 import struct
 import consolecolors as colors
 
+def get_audio_duration(file):
+    try:
+        with open(file, "rb") as f:
+            riff = f.read(12)
+            if len(riff) < 12 or riff[:4] != b'RIFF' or riff[8:12] != b'WAVE':
+                raise ValueError("Not a valid WAV")
+            
+            sample_rate = 0
+            channels = 0
+            bits_per_sample = 16
+            data_size = 0
+            
+            # Scan all chunks dynamically regardless of order
+            while True:
+                chunk_header = f.read(8)
+                if len(chunk_header) < 8:
+                    break
+                chunk_id, chunk_size = struct.unpack("<4sI", chunk_header)
+                
+                if chunk_id == b'fmt ':
+                    fmt_data = f.read(chunk_size)
+                    if len(fmt_data) >= 8:
+                        _, channels, sample_rate = struct.unpack("<HHI", fmt_data[:8])
+                    if len(fmt_data) >= 16:
+                        bits_per_sample = struct.unpack("<H", fmt_data[14:16])[0]
+                elif chunk_id == b'data':
+                    data_size = chunk_size
+                else:
+                    # Skip unknown/metadata chunks safely (handling odd-sized padding)
+                    f.seek(chunk_size + (chunk_size % 2), 1)
+            
+            if sample_rate > 0 and data_size > 0 and channels > 0:
+                bytes_per_sample = bits_per_sample // 8
+                return data_size / (sample_rate * channels * bytes_per_sample)
+                
+    except Exception:
+        pass
+    
+    # Fallback for weirdly formatted files
+    try:
+        probe = ffmpeg.probe(str(file))
+        return float(probe['format']['duration'])
+    except Exception:
+        return 0.0
+
 def get_sample_rate(file):
     probe = ffmpeg.probe(str(file))
     
@@ -704,7 +749,6 @@ def sf2_to_wav(sf2: Path, out_dir: Path, do_resample: bool, base_note: int):
             if is_perc:
                 if pnum:
                     fname = (
-                        f"{pnum:03d}_"
                         f"{z['lo']:03d}_"
                         f"{sample_name}.wav"
                     )

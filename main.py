@@ -79,14 +79,63 @@ def set_and_store_settings(index, value = None):
     init_settings()
     print_info()
 
+def calculate_size(input_dir, sampling_rate, bit_depth, recursive):
+    input_path = Path(input_dir)
+    
+    if recursive:
+        all_dirs = [input_path] + [d for d in input_path.rglob("*") if d.is_dir()]
+    else:
+        all_dirs = [input_path] + [d for d in input_path.glob("*") if d.is_dir() and d.name.lower() != 'sf2']
+    total_bytes = 0
+    bytes_per_sample = bit_depth // 8
+    wav_header_size = 44
+    for current_dir in all_dirs:
+        files_in_foler = [f for f in current_dir.glob("*") if f.is_file()]
+        if not files_in_foler:
+            continue
+        for file in files_in_foler:
+            duration = audio_utils.get_audio_duration(file)
+            if duration <= 0: continue
+            file_size = (duration * sampling_rate * bytes_per_sample) - wav_header_size
+            total_bytes += file_size
+    return int(total_bytes)
+
+def get_final_size(input_dir, name,sampling_rate, bit_depth,recursive):
+    size = calculate_size(input_dir, settings["sampling_rate"],settings["bit_depth"],recursive)
+    suffix = ""
+    if size != None:
+        if size >= 1024 * 1024:
+            display_size = size / (1024 * 1024)
+            suffix = "MB"
+        elif size >= 1024:
+            display_size = size / 1024
+            suffix = "KB"
+        else:
+            display_size = size
+            suffix = "bytes"
+            
+        print(f"Final Size of {name} is {display_size:.2f}{suffix}")
+
+def preview_size():
+    if sf2_intermedium_output.exists():
+        soundfont_folders = [f for f in sf2_intermedium_output.glob("*") if f.is_dir()]
+        for folder in soundfont_folders:
+            get_final_size(folder, folder.name, settings["sampling_rate"], settings["bit_depth"], recursive=True)
+            
+    get_final_size(input_dir ,"input dir",settings["sampling_rate"], settings["bit_depth"],False)
+    input("Press enter to continue...")
+
 def convert_files(auto_skip : bool = False):
+    try: preview_size()
+    except KeyboardInterrupt:
+        print_info()
+        return
     global settings_changed
     if settings_changed:
         file_utils.clear_directory(output_dir)
         colors.cprint("\n[WARN] Settings changed, deleting /output...\n", "yellow")
     else:
          colors.cprint("\n[INFO] No settings changed, skipping existing files...\n", "blue")
-
     audio_utils.convert_files(settings["sampling_rate"], settings["bit_depth"], settings_changed,input_dir,output_dir)
     if not auto_skip :
         input(colors.ctext("Press Enter...","orange"))
@@ -124,8 +173,6 @@ def convert_Sf2():
 
         if file_path.is_file():
             audio_utils.sf2_to_wav(file_path,output_path,settings["base_note_enabled"],settings["base_note"])
-            convert_files(True)
-
             input(colors.ctext("Press Enter...","orange"))
             print_info()
             break
