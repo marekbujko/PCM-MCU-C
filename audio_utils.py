@@ -454,7 +454,7 @@ def resample(data, ratio):
   return struct.pack(f"<{len(res)}h", *res)
 
 def write_wav(path, data, rate, loop_s, loop_e, pitch):
-  has_loop = loop_e > loop_s > 0
+  has_loop = loop_e > loop_s
   smpl = (
       struct.pack(
           "<15I", 0, 0, 0, pitch, 0, 0, 0, 1, 0, 0, 0, loop_s, loop_e, 0, 0
